@@ -1,0 +1,18 @@
+# Build outputs and local editor state
+/build/
+/build-*/
+/out/
+/.cache/
+/.vs/
+/.vscode/
+*.user
+*.suo
+*.pdb
+*.ilk
+
+# Local logs and credentials
+*.log
+.env
+.env.*
+*.pem
+*.key
