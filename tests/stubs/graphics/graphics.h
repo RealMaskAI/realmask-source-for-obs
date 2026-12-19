@@ -10,7 +10,8 @@
 struct gs_texture_t;
 
 inline constexpr int GS_DEVICE_DIRECT3D_11 = 2;
-inline constexpr int GS_RGBA = 5;
+inline constexpr int GS_RGBA = 3;
+inline constexpr int GS_BGRA_UNORM = 21;
 
 int gs_get_device_type();
 void *gs_get_device_obj();
@@ -19,6 +20,7 @@ gs_texture_t *gs_texture_create(std::uint32_t width, std::uint32_t height,
                                 const std::uint8_t **data,
                                 std::uint32_t flags);
 void gs_texture_destroy(gs_texture_t *texture);
+void gs_copy_texture(gs_texture_t *dst, gs_texture_t *src);
 gs_texture_t *gs_texture_open_nt_shared(std::uint32_t handle);
 int gs_texture_acquire_sync(gs_texture_t *texture, std::uint64_t key,
                             std::uint32_t timeout_ms);

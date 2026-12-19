@@ -129,32 +129,49 @@ struct SourceContext {
     uint32_t height = kOutputHeight;
     gs_texture_t *standby = nullptr;
     std::array<gs_texture_t *, 2> shared{nullptr, nullptr};
+    gs_texture_t *cached_persona = nullptr;
     uint64_t opened_generation = 0;
 
     SourceContext(rm::ipc::AdapterLuid luid, uint32_t process_id)
         : bridge(luid, process_id) {}
 
-    void destroy_textures() noexcept {
+    void release_shared_textures() noexcept {
         for (auto *&texture : shared) {
             if (texture != nullptr) {
                 gs_texture_destroy(texture);
                 texture = nullptr;
             }
         }
+    }
+
+    void destroy_textures() noexcept {
+        release_shared_textures();
+        release_cached_persona();
         if (standby != nullptr) {
             gs_texture_destroy(standby);
             standby = nullptr;
         }
     }
 
-    void open_surface_generation(
-        const rm::bridge::BridgeSnapshot &snapshot) noexcept {
-        for (auto *&texture : shared) {
-            if (texture != nullptr) {
-                gs_texture_destroy(texture);
-                texture = nullptr;
-            }
+    void release_cached_persona() noexcept {
+        if (cached_persona != nullptr) {
+            gs_texture_destroy(cached_persona);
+            cached_persona = nullptr;
         }
+    }
+
+    gs_texture_t *ensure_cached_persona() noexcept {
+        if (cached_persona == nullptr) {
+            cached_persona = gs_texture_create(width, height, GS_BGRA_UNORM,
+                                               1, nullptr, 0);
+        }
+        return cached_persona;
+    }
+
+    bool open_surface_generation(
+        const rm::bridge::BridgeSnapshot &snapshot) noexcept {
+        release_shared_textures();
+        opened_generation = 0;
         const std::array<uint64_t, 2> handles{snapshot.slot0_handle,
                                               snapshot.slot1_handle};
         for (size_t index = 0; index < handles.size(); ++index) {
@@ -166,7 +183,12 @@ struct SourceContext {
                     static_cast<uintptr_t>(handle_value)));
             }
         }
+        if (shared[0] == nullptr || shared[1] == nullptr) {
+            release_shared_textures();
+            return false;
+        }
         opened_generation = snapshot.generation;
+        return true;
     }
 
     void draw_standby() noexcept {
@@ -186,11 +208,20 @@ struct SourceContext {
         const auto snapshot = bridge.snapshot();
         const auto now = std::chrono::steady_clock::now();
         if (!snapshot.has_surface) {
+            if (opened_generation != 0 || shared[0] != nullptr ||
+                shared[1] != nullptr) {
+                release_shared_textures();
+                opened_generation = 0;
+            }
+            release_cached_persona();
             draw_standby();
             return;
         }
         if (snapshot.generation != opened_generation) {
-            open_surface_generation(snapshot);
+            if (!open_surface_generation(snapshot)) {
+                draw_standby();
+                return;
+            }
         }
 
         const size_t current_slot = std::min<size_t>(snapshot.slot_index, 1);
@@ -200,9 +231,9 @@ struct SourceContext {
              snapshot.frame_state == rm::ipc::FrameState::Hold);
         bool drew_persona = false;
 
-        // Drain both slots every render tick. A skipped heartbeat can leave an
-        // older slot owned by its reader, so consuming it promptly prevents a
-        // producer stall while only the heartbeat-selected slot is displayed.
+        // Drain both slots every render tick. Consume whichever slot has a
+        // readable frame so a lagging heartbeat cannot strand a producer slot;
+        // copy the displayed frame for a short, heartbeat-backed hold.
         for (size_t offset = 0; offset < shared.size(); ++offset) {
             const size_t index = (current_slot + offset) % shared.size();
             gs_texture_t *texture = shared[index];
@@ -214,15 +245,23 @@ struct SourceContext {
             if (gs_texture_acquire_sync(texture, kPluginReadKey, timeout) != 0) {
                 continue;
             }
-            if (index == current_slot && persona_ready) {
+            if (persona_ready && !drew_persona) {
                 obs_source_draw(texture, 0, 0, width, height, false);
+                if (gs_texture_t *cache = ensure_cached_persona();
+                    cache != nullptr) {
+                    gs_copy_texture(cache, texture);
+                }
                 drew_persona = true;
             }
             gs_texture_release_sync(texture, kCoreWriteKey);
         }
 
         if (!drew_persona) {
-            draw_standby();
+            if (persona_ready && ensure_cached_persona() != nullptr) {
+                obs_source_draw(cached_persona, 0, 0, width, height, false);
+            } else {
+                draw_standby();
+            }
         }
     }
 };
@@ -294,7 +333,7 @@ obs_source_info make_source_info() {
     obs_source_info info{};
     info.id = "realmask_persona_output";
     info.type = OBS_SOURCE_TYPE_INPUT;
-    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+    info.output_flags = OBS_SOURCE_VIDEO;
     info.get_name = source_get_name;
     info.create = source_create;
     info.destroy = source_destroy;
