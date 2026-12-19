@@ -1,5 +1,7 @@
 # RealMask Source for OBS
 
+[English](README.md) | [Chinese](README-zh.md)
+
 Thin GPL-2.0-or-later OBS bridge for the separate RealMask core process.
 
 The module registers one synchronized `OBS_SOURCE_TYPE_INPUT` video source. It
