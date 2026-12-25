@@ -1,0 +1,27 @@
+name: obs-protocol-ci
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/obs-protocol-ci.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/obs-protocol-ci.yml"
+
+jobs:
+  obs-protocol:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure protocol-only build
+        run: cmake -S . -B build -DREALMASK_BUILD_PLUGIN=OFF -DREALMASK_BUILD_TESTS=ON
+      - name: Build and run protocol tests
+        run: |
+          cmake --build build --config Release --target protocol-tests
+          ctest --test-dir build -C Release --output-on-failure -R protocol-tests
