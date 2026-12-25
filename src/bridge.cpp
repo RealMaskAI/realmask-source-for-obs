@@ -6,6 +6,7 @@
 
 #include "bridge.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 
 #include <algorithm>
@@ -191,6 +192,7 @@ struct CoreBridge::Impl {
         snapshot.generation = 0;
         snapshot.slot0_handle = 0;
         snapshot.slot1_handle = 0;
+        snapshot.shm_name.clear();
         snapshot.last_heartbeat = {};
     }
 
@@ -202,7 +204,8 @@ struct CoreBridge::Impl {
     bool handle_message(const ipc::Message &message) noexcept {
         if (const auto *ack = std::get_if<ipc::HelloAck>(&message)) {
             if (ack->status != 0 ||
-                ack->adapter_luid != adapter_luid ||
+                (ack->transport == ipc::TransportMode::SharedTexture &&
+                 ack->adapter_luid != adapter_luid) ||
                 !ipc::detail::valid_transport(ack->transport)) {
                 set_disconnected();
                 return false;
@@ -220,15 +223,40 @@ struct CoreBridge::Impl {
             snapshot.generation = surface->generation;
             snapshot.slot0_handle = surface->slot0_handle;
             snapshot.slot1_handle = surface->slot1_handle;
+            snapshot.shm_name.clear();
+            snapshot.transport = surface->transport;
             snapshot.width = surface->width;
             snapshot.height = surface->height;
+            snapshot.format = surface->format;
+            snapshot.stride = 0;
+            snapshot.slot_count = ipc::kSharedSlotCount;
+            snapshot.connected = false;
+            snapshot.last_heartbeat = {};
+            return true;
+        }
+        if (const auto *shm = std::get_if<ipc::CpuShmReady>(&message)) {
+            std::unique_lock lock(snapshot_mutex);
+            snapshot.adapter_luid = adapter_luid;
+            snapshot.has_surface = true;
+            snapshot.generation = shm->generation;
+            snapshot.slot0_handle = 0;
+            snapshot.slot1_handle = 0;
+            snapshot.shm_name = shm->shm_name;
+            snapshot.transport = ipc::TransportMode::CpuShm;
+            snapshot.width = shm->width;
+            snapshot.height = shm->height;
+            snapshot.format = shm->format;
+            snapshot.stride = shm->stride;
+            snapshot.slot_count = shm->slot_count;
             snapshot.connected = false;
             snapshot.last_heartbeat = {};
             return true;
         }
         if (const auto *heartbeat = std::get_if<ipc::Heartbeat>(&message)) {
             std::unique_lock lock(snapshot_mutex);
-            if (!snapshot.has_surface || heartbeat->slot_index >= 2 ||
+            if (!snapshot.has_surface ||
+                heartbeat->slot_index >= snapshot.slot_count ||
+                heartbeat->transport != snapshot.transport ||
                 !ipc::detail::valid_transport(heartbeat->transport)) {
                 snapshot.connected = false;
                 return false;
@@ -248,6 +276,7 @@ struct CoreBridge::Impl {
                 snapshot.generation = 0;
                 snapshot.slot0_handle = 0;
                 snapshot.slot1_handle = 0;
+                snapshot.shm_name.clear();
             }
             return true;
         }
@@ -369,3 +398,37 @@ BridgeSnapshot CoreBridge::snapshot() const noexcept {
 }
 
 } // namespace rm::bridge
+
+#else
+
+namespace rm::bridge {
+
+struct CoreBridge::Impl {
+    BridgeSnapshot snapshot;
+};
+
+CoreBridge::CoreBridge(ipc::AdapterLuid adapter_luid, uint32_t process_id,
+                       std::string pipe_name)
+    : impl_(std::make_unique<Impl>()) {
+    (void)adapter_luid;
+    (void)process_id;
+    (void)pipe_name;
+}
+
+CoreBridge::~CoreBridge() = default;
+
+bool CoreBridge::start() noexcept {
+    // The portable graphics path is ready for CpuShm frames. A non-Windows
+    // control-channel implementation will replace this inert bridge stub.
+    return true;
+}
+
+void CoreBridge::stop() noexcept {}
+
+BridgeSnapshot CoreBridge::snapshot() const noexcept {
+    return impl_ == nullptr ? BridgeSnapshot{} : impl_->snapshot;
+}
+
+} // namespace rm::bridge
+
+#endif

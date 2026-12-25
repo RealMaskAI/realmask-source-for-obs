@@ -1,28 +1,20 @@
 /*
  * GPL-2.0-or-later OBS thin source plugin. It registers one video input that
- * draws a same-adapter shared texture from the separate RealMask core process,
+ * draws a platform frame transport from the separate RealMask core process,
  * or a locally generated standby texture when the core is absent or stale.
  * It contains no model loading, identity data, authorization, or inference.
  */
 
 #include "bridge.hpp"
+#include "graphics_common.hpp"
 
 #include <graphics/graphics.h>
 #include <obs-module.h>
 
-#include <windows.h>
-
-#include <d3d11.h>
-#include <dxgi.h>
-#include <wrl/client.h>
-
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <string>
-#include <vector>
 
 OBS_DECLARE_MODULE()
 
@@ -30,11 +22,7 @@ namespace {
 
 constexpr uint32_t kOutputWidth = 1280;
 constexpr uint32_t kOutputHeight = 720;
-constexpr uint32_t kStandbyTextureWidth = 256;
-constexpr uint32_t kStandbyTextureHeight = 144;
 constexpr uint32_t kSyncTimeoutMs = 3;
-constexpr uint64_t kPluginReadKey = 1;
-constexpr uint64_t kCoreWriteKey = 0;
 
 class GraphicsGuard {
   public:
@@ -45,107 +33,20 @@ class GraphicsGuard {
     GraphicsGuard &operator=(const GraphicsGuard &) = delete;
 };
 
-bool read_obs_adapter_luid(rm::ipc::AdapterLuid &luid) noexcept {
-    if (gs_get_device_type() != GS_DEVICE_DIRECT3D_11) {
-        return false;
-    }
-    auto *device = static_cast<ID3D11Device *>(gs_get_device_obj());
-    if (device == nullptr) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi_device)))) {
-        return false;
-    }
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgi_device->GetAdapter(&adapter))) {
-        return false;
-    }
-    DXGI_ADAPTER_DESC desc{};
-    if (FAILED(adapter->GetDesc(&desc))) {
-        return false;
-    }
-    luid.low_part = desc.AdapterLuid.LowPart;
-    luid.high_part = desc.AdapterLuid.HighPart;
-    return true;
-}
-
-void put_pixel(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height,
-               uint32_t x, uint32_t y, std::array<uint8_t, 4> color) {
-    if (x >= width || y >= height) {
-        return;
-    }
-    const size_t index = (static_cast<size_t>(y) * width + x) * 4;
-    std::copy(color.begin(), color.end(), pixels.begin() +
-                                              static_cast<ptrdiff_t>(index));
-}
-
-void fill_rect(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height,
-               uint32_t x, uint32_t y, uint32_t rect_width,
-               uint32_t rect_height, std::array<uint8_t, 4> color) {
-    const uint32_t x_end = std::min(width, x + rect_width);
-    const uint32_t y_end = std::min(height, y + rect_height);
-    for (uint32_t py = std::min(y, height); py < y_end; ++py) {
-        for (uint32_t px = std::min(x, width); px < x_end; ++px) {
-            put_pixel(pixels, width, height, px, py, color);
-        }
-    }
-}
-
-gs_texture_t *create_standby_texture() {
-    std::vector<uint8_t> pixels(
-        static_cast<size_t>(kStandbyTextureWidth) * kStandbyTextureHeight * 4, 0);
-    for (uint32_t y = 0; y < kStandbyTextureHeight; ++y) {
-        for (uint32_t x = 0; x < kStandbyTextureWidth; ++x) {
-            const uint8_t accent =
-                static_cast<uint8_t>((x * 18 / kStandbyTextureWidth +
-                                      y * 14 / kStandbyTextureHeight) /
-                                     2);
-            put_pixel(pixels, kStandbyTextureWidth, kStandbyTextureHeight, x, y,
-                      {static_cast<uint8_t>(16 + accent),
-                       static_cast<uint8_t>(20 + accent),
-                       static_cast<uint8_t>(28 + accent), 255});
-        }
-    }
-    fill_rect(pixels, kStandbyTextureWidth, kStandbyTextureHeight, 0, 0,
-              kStandbyTextureWidth, 4, {38, 72, 205, 255});
-    fill_rect(pixels, kStandbyTextureWidth, kStandbyTextureHeight, 12, 10, 1,
-              kStandbyTextureHeight - 20, {246, 188, 76, 255});
-    fill_rect(pixels, kStandbyTextureWidth, kStandbyTextureHeight, 24, 52,
-              kStandbyTextureWidth - 38, 2, {246, 188, 76, 255});
-    fill_rect(pixels, kStandbyTextureWidth, kStandbyTextureHeight, 24, 62,
-              kStandbyTextureWidth - 70, 1, {154, 204, 244, 255});
-    fill_rect(pixels, kStandbyTextureWidth, kStandbyTextureHeight, 24, 88,
-              kStandbyTextureWidth - 92, 1, {96, 118, 140, 255});
-    const uint8_t *data = pixels.data();
-    return gs_texture_create(kStandbyTextureWidth, kStandbyTextureHeight,
-                             GS_RGBA, 1, &data, 0);
-}
-
 struct SourceContext {
     rm::bridge::CoreBridge bridge;
     uint32_t width = kOutputWidth;
     uint32_t height = kOutputHeight;
     gs_texture_t *standby = nullptr;
-    std::array<gs_texture_t *, 2> shared{nullptr, nullptr};
+    rm::graphics::PlatformGraphics platform;
     gs_texture_t *cached_persona = nullptr;
     uint64_t opened_generation = 0;
 
     SourceContext(rm::ipc::AdapterLuid luid, uint32_t process_id)
         : bridge(luid, process_id) {}
 
-    void release_shared_textures() noexcept {
-        for (auto *&texture : shared) {
-            if (texture != nullptr) {
-                gs_texture_destroy(texture);
-                texture = nullptr;
-            }
-        }
-    }
-
     void destroy_textures() noexcept {
-        release_shared_textures();
+        platform.close_surface();
         release_cached_persona();
         if (standby != nullptr) {
             gs_texture_destroy(standby);
@@ -170,23 +71,14 @@ struct SourceContext {
 
     bool open_surface_generation(
         const rm::bridge::BridgeSnapshot &snapshot) noexcept {
-        release_shared_textures();
+        platform.close_surface();
         opened_generation = 0;
-        const std::array<uint64_t, 2> handles{snapshot.slot0_handle,
-                                              snapshot.slot1_handle};
-        for (size_t index = 0; index < handles.size(); ++index) {
-            const uint64_t handle_value = handles[index];
-            if (handle_value != 0) {
-                shared[index] = gs_texture_open_nt_shared(
-                    static_cast<uint32_t>(handle_value));
-                CloseHandle(reinterpret_cast<HANDLE>(
-                    static_cast<uintptr_t>(handle_value)));
-            }
-        }
-        if (shared[0] == nullptr || shared[1] == nullptr) {
-            release_shared_textures();
+        if (!platform.open_surface(snapshot)) {
             return false;
         }
+        release_cached_persona();
+        width = snapshot.width;
+        height = snapshot.height;
         opened_generation = snapshot.generation;
         return true;
     }
@@ -194,7 +86,7 @@ struct SourceContext {
     void draw_standby() noexcept {
         if (standby == nullptr) {
             try {
-                standby = create_standby_texture();
+                standby = rm::graphics::create_standby_texture();
             } catch (...) {
                 return;
             }
@@ -208,9 +100,8 @@ struct SourceContext {
         const auto snapshot = bridge.snapshot();
         const auto now = std::chrono::steady_clock::now();
         if (!snapshot.has_surface) {
-            if (opened_generation != 0 || shared[0] != nullptr ||
-                shared[1] != nullptr) {
-                release_shared_textures();
+            if (opened_generation != 0) {
+                platform.close_surface();
                 opened_generation = 0;
             }
             release_cached_persona();
@@ -231,18 +122,20 @@ struct SourceContext {
              snapshot.frame_state == rm::ipc::FrameState::Hold);
         bool drew_persona = false;
 
-        // Drain both slots every render tick. Consume whichever slot has a
+        // Drain all slots every render tick. Consume whichever slot has a
         // readable frame so a lagging heartbeat cannot strand a producer slot;
         // copy the displayed frame for a short, heartbeat-backed hold.
-        for (size_t offset = 0; offset < shared.size(); ++offset) {
-            const size_t index = (current_slot + offset) % shared.size();
-            gs_texture_t *texture = shared[index];
-            if (texture == nullptr) {
-                continue;
-            }
+        const size_t slot_count = std::max<size_t>(snapshot.slot_count, 1);
+        const size_t slots_to_read =
+            snapshot.transport == rm::ipc::TransportMode::CpuShm ? 1
+                                                                 : slot_count;
+        for (size_t offset = 0; offset < slots_to_read; ++offset) {
+            const size_t index = (current_slot + offset) % slot_count;
             const uint32_t timeout =
                 index == current_slot ? kSyncTimeoutMs : 0;
-            if (gs_texture_acquire_sync(texture, kPluginReadKey, timeout) != 0) {
+            gs_texture_t *texture = platform.acquire_texture(
+                static_cast<uint8_t>(index), timeout);
+            if (texture == nullptr) {
                 continue;
             }
             if (persona_ready && !drew_persona) {
@@ -253,7 +146,7 @@ struct SourceContext {
                 }
                 drew_persona = true;
             }
-            gs_texture_release_sync(texture, kCoreWriteKey);
+            platform.release_texture(static_cast<uint8_t>(index));
         }
 
         if (!drew_persona) {
@@ -273,12 +166,12 @@ void *source_create(obs_data_t *settings, obs_source_t *source) noexcept {
         rm::ipc::AdapterLuid luid;
         {
             GraphicsGuard graphics;
-            if (!read_obs_adapter_luid(luid)) {
+            if (!rm::graphics::read_obs_adapter_luid(luid)) {
                 return nullptr;
             }
         }
         auto context = std::make_unique<SourceContext>(
-            luid, static_cast<uint32_t>(GetCurrentProcessId()));
+            luid, rm::graphics::current_process_id());
         if (!context->bridge.start()) {
             return nullptr;
         }

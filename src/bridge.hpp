@@ -24,8 +24,13 @@ struct BridgeSnapshot {
     uint64_t generation = 0;
     uint64_t slot0_handle = 0;
     uint64_t slot1_handle = 0;
+    std::string shm_name;
+    ipc::TransportMode transport = ipc::TransportMode::SharedTexture;
     uint16_t width = 1280;
     uint16_t height = 720;
+    uint16_t format = ipc::kSurfaceFormatBgra8Unorm;
+    uint32_t stride = 0;
+    uint8_t slot_count = ipc::kSharedSlotCount;
     uint64_t frame_sequence = 0;
     uint8_t slot_index = 0;
     ipc::FrameState frame_state = ipc::FrameState::Standby;

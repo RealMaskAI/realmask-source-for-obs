@@ -67,6 +67,18 @@ SurfaceReady sample_surface() {
     };
 }
 
+CpuShmReady sample_cpu_shm() {
+    return CpuShmReady{
+        "/realmask-4242",
+        2,
+        1280,
+        720,
+        kSurfaceFormatBgra8Unorm,
+        1280 * 4,
+        2,
+    };
+}
+
 Heartbeat sample_heartbeat() {
     return Heartbeat{
         77,
@@ -88,7 +100,11 @@ int main() {
     assert_round_trip(Message{sample_hello()}, 24);
     assert_round_trip(Message{sample_ack()}, 32);
     assert_round_trip(Message{sample_surface()}, 32);
+    assert_round_trip(Message{sample_cpu_shm()}, 20 + 14);
     assert_round_trip(Message{sample_heartbeat()}, 36);
+    auto cpu_heartbeat = sample_heartbeat();
+    cpu_heartbeat.transport = TransportMode::CpuShm;
+    assert_round_trip(Message{cpu_heartbeat}, 36);
     assert_round_trip(Message{ReleaseSurface{1, 7}}, 16);
     assert_round_trip(Message{ErrorMessage{12, "adapter mismatch"}}, 18);
 

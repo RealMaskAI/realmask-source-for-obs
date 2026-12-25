@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -33,11 +34,13 @@ enum class MessageType : uint16_t {
     SurfaceReady = 3,
     Heartbeat = 4,
     ReleaseSurface = 5,
+    CpuShmReady = 6,
     Error = 0x00ff,
 };
 
 enum class TransportMode : uint8_t {
     SharedTexture = 1,
+    CpuShm = 2,
 };
 
 enum class FrameState : uint8_t {
@@ -90,6 +93,18 @@ struct SurfaceReady {
     bool operator==(const SurfaceReady &) const = default;
 };
 
+struct CpuShmReady {
+    std::string shm_name;
+    uint64_t generation = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t format = 0;
+    uint32_t stride = 0;
+    uint8_t slot_count = 0;
+
+    bool operator==(const CpuShmReady &) const = default;
+};
+
 struct Heartbeat {
     uint64_t frame_seq = 0;
     uint8_t slot_index = 0;
@@ -119,8 +134,8 @@ struct ErrorMessage {
     bool operator==(const ErrorMessage &) const = default;
 };
 
-using Message = std::variant<HelloHost, HelloAck, SurfaceReady, Heartbeat,
-                             ReleaseSurface, ErrorMessage>;
+using Message = std::variant<HelloHost, HelloAck, SurfaceReady, CpuShmReady,
+                             Heartbeat, ReleaseSurface, ErrorMessage>;
 
 struct ProtocolError {
     const char *field = "protocol";
@@ -170,7 +185,8 @@ inline uint64_t get_u64(const uint8_t *data) {
 }
 
 inline bool valid_transport(TransportMode mode) {
-    return mode == TransportMode::SharedTexture;
+    return mode == TransportMode::SharedTexture ||
+           mode == TransportMode::CpuShm;
 }
 
 inline bool valid_frame_state(FrameState state) {
@@ -272,6 +288,9 @@ inline bool validate_message(const Message &message, ProtocolError *error) {
         return true;
     }
     if (const auto *surface = std::get_if<SurfaceReady>(&message)) {
+        if (surface->transport != TransportMode::SharedTexture) {
+            return fail("transport");
+        }
         if (surface->slot0_handle == 0 || surface->slot1_handle == 0 ||
             surface->slot0_handle == surface->slot1_handle) {
             return fail("shared_handle");
@@ -285,6 +304,28 @@ inline bool validate_message(const Message &message, ProtocolError *error) {
         }
         if (!detail::valid_transport(surface->transport)) {
             return fail("transport");
+        }
+        return true;
+    }
+    if (const auto *shm = std::get_if<CpuShmReady>(&message)) {
+        if (shm->shm_name.empty() || shm->shm_name.size() > 128 ||
+            shm->shm_name.find('\0') != std::string::npos) {
+            return fail("shm_name");
+        }
+        if (!detail::valid_utf8(shm->shm_name)) {
+            return fail("shm_name_utf8");
+        }
+        if (shm->generation == 0) {
+            return fail("generation");
+        }
+        if (!detail::valid_dimensions(shm->width, shm->height, shm->format)) {
+            return fail("dimensions");
+        }
+        if (shm->stride < static_cast<uint32_t>(shm->width) * 4u) {
+            return fail("stride");
+        }
+        if (shm->slot_count == 0 || shm->slot_count > kSharedSlotCount) {
+            return fail("slot_count");
         }
         return true;
     }
@@ -366,6 +407,18 @@ encode_message(const Message &message, ProtocolError *error = nullptr) {
         detail::put_u16(payload, surface->format);
         payload.push_back(static_cast<uint8_t>(surface->transport));
         payload.push_back(kSharedSlotCount);
+    } else if (const auto *shm = std::get_if<CpuShmReady>(&message)) {
+        type = MessageType::CpuShmReady;
+        payload.reserve(20 + shm->shm_name.size());
+        detail::put_u64(payload, shm->generation);
+        detail::put_u16(payload, shm->width);
+        detail::put_u16(payload, shm->height);
+        detail::put_u16(payload, shm->format);
+        payload.push_back(shm->slot_count);
+        payload.push_back(static_cast<uint8_t>(shm->shm_name.size()));
+        detail::put_u32(payload, shm->stride);
+        payload.insert(payload.end(), shm->shm_name.begin(),
+                       shm->shm_name.end());
     } else if (const auto *heartbeat = std::get_if<Heartbeat>(&message)) {
         type = MessageType::Heartbeat;
         payload.reserve(36);
@@ -483,6 +536,32 @@ decode_frame(const uint8_t *data, size_t length, ProtocolError *error = nullptr)
             detail::get_u16(p + 26),
             detail::get_u16(p + 28),
             static_cast<TransportMode>(p[30]),
+        };
+        break;
+    }
+    case MessageType::CpuShmReady: {
+        if (payload_length < 20) {
+            return fail("cpu_shm_ready_length");
+        }
+        const size_t name_length = p[15];
+        if (name_length == 0 || name_length > 128 ||
+            payload_length != 20 + name_length) {
+            return fail("cpu_shm_ready_length");
+        }
+        std::string shm_name(reinterpret_cast<const char *>(p + 20),
+                             name_length);
+        if (shm_name.find('\0') != std::string::npos ||
+            !detail::valid_utf8(shm_name)) {
+            return fail("shm_name");
+        }
+        message = CpuShmReady{
+            std::move(shm_name),
+            detail::get_u64(p),
+            detail::get_u16(p + 8),
+            detail::get_u16(p + 10),
+            detail::get_u16(p + 12),
+            detail::get_u32(p + 16),
+            p[14],
         };
         break;
     }

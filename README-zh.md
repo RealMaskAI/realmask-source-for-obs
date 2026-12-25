@@ -10,16 +10,30 @@
 
 ## 构建
 
-构建插件需要 OBS 33.x 的开发文件，并提供标准的 `OBS::libobs` CMake 目标：
+构建插件需要 OBS 33.x 的开发文件，并提供标准的 `OBS::libobs` CMake 目标。推荐走 RealMask 仓库旁的脚本入口：
 
 ```powershell
-cmake -S . -B build
+# Windows
+powershell -NoProfile -ExecutionPolicy Bypass -File ..\realmask\scripts\build.ps1
+```
+
+```bash
+# macOS / Ubuntu
+../realmask/scripts/build.sh
+../realmask/scripts/build.sh --obs-root /Applications/OBS.app   # macOS 示例
+../realmask/scripts/build.sh --obs-root /usr                    # Ubuntu PPA 示例
+```
+
+本地 SDK / 系统 libobs 已就绪时，也可直接 CMake：
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH=../.deps/obs-sdk/33.0.3
 cmake --build build --config Release
 ```
 
 只验证协议时，可以不安装 OBS 单独构建并运行测试：
 
-```powershell
+```bash
 cmake -S . -B build-tests -DREALMASK_BUILD_PLUGIN=OFF
 cmake --build build-tests --config Release
 ctest --test-dir build-tests -C Release --output-on-failure

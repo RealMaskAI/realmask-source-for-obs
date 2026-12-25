@@ -16,16 +16,31 @@ commercial inference code.
 ## Build
 
 The plugin build expects OBS 33.x development files and exposes the standard
-`OBS::libobs` CMake target:
+`OBS::libobs` CMake target. Preferred entry points live next to the RealMask
+repo scripts:
 
 ```powershell
-cmake -S . -B build
+# Windows
+powershell -NoProfile -ExecutionPolicy Bypass -File ..\realmask\scripts\build.ps1
+```
+
+```bash
+# macOS / Ubuntu
+../realmask/scripts/build.sh
+../realmask/scripts/build.sh --obs-root /Applications/OBS.app   # macOS example
+../realmask/scripts/build.sh --obs-root /usr                    # Ubuntu PPA example
+```
+
+Or configure CMake directly once a local SDK / system libobs is available:
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH=../.deps/obs-sdk/33.0.3
 cmake --build build --config Release
 ```
 
 Protocol-only checks can be built without OBS:
 
-```powershell
+```bash
 cmake -S . -B build-tests -DREALMASK_BUILD_PLUGIN=OFF
 cmake --build build-tests --config Release
 ctest --test-dir build-tests -C Release --output-on-failure
