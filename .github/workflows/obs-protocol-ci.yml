@@ -1,18 +1,10 @@
 name: obs-protocol-ci
 
+# Push/PR auto-runs are paused until the product is usable enough for CI.
+# Trigger manually from the Actions tab, or restore the previous push/pull_request
+# paths when ready to turn commit-triggered builds back on.
 on:
-  push:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/obs-protocol-ci.yml"
-  pull_request:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/obs-protocol-ci.yml"
+  workflow_dispatch:
 
 jobs:
   obs-protocol:
